@@ -1,0 +1,454 @@
+#define BLYNK_TEMPLATE_ID "TMPL6vC9wvtt0"
+#define BLYNK_TEMPLATE_NAME "CORNCARE"
+#define BLYNK_AUTH_TOKEN "tJS_AWnPAhnwcz1QQO1yeP4yrE53ZAkD"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <DHT.h>
+
+// =====================================
+// 1. KONFIGURASI WIFI
+// =====================================
+
+char ssid[] = "Retta's A36";
+char pass[] = "1empat11";
+
+// =====================================
+// 2. KONFIGURASI PIN ESP32
+// =====================================
+
+#define PIN_KADAR_AIR 34
+#define PIN_DHT 4
+
+#define PIN_LED_HIJAU 18
+#define PIN_LED_BIRU 19
+#define PIN_LED_MERAH 21
+
+#define PIN_SDA 25
+#define PIN_SCL 22
+
+#define DHTTYPE DHT22
+#define LCD_ADDR 0x27
+
+// =====================================
+// 3. INISIALISASI KOMPONEN
+// =====================================
+
+DHT dht(PIN_DHT, DHTTYPE);
+LiquidCrystal_I2C lcd(LCD_ADDR, 16, 2);
+
+BlynkTimer timer;
+
+// =====================================
+// 4. VARIABEL SENSOR
+// =====================================
+
+int nilaiADC = 0;
+
+float kadarAir = NAN;
+float suhu = NAN;
+float kelembapan = NAN;
+
+String statusJagung = "MENUNGGU";
+String mutuJagung = "-";
+String saranTindakan = "-";
+
+int halamanLCD = 0;
+
+// =====================================
+// 5. PARAMETER KONVERSI KADAR AIR
+// =====================================
+
+// Angka berikut hanya untuk simulasi.
+// Perlu kalibrasi menggunakan alat ukur
+// kadar air jagung standar.
+
+const int ADC_KERING = 202;
+const int ADC_BASAH = 387;
+
+const float KA_KERING = 13.0;
+const float KA_BASAH = 30.0;
+
+// =====================================
+// 6. PEMBACAAN SENSOR KADAR AIR
+// =====================================
+
+int bacaSensor() {
+
+  long total = 0;
+
+  for (int i = 0; i < 5; i++) {
+
+    total += analogRead(PIN_KADAR_AIR);
+    delay(10);
+
+  }
+
+  return total / 5;
+}
+
+// =====================================
+// 7. KONVERSI ADC KE KADAR AIR
+// =====================================
+
+float konversiKadarAir(int adc) {
+
+  if (adc <= 60 || adc > 387) {
+    return NAN;
+  }
+
+  float hasil = KA_KERING +
+    ((float)(adc - ADC_KERING) /
+    (ADC_BASAH - ADC_KERING)) *
+    (KA_BASAH - KA_KERING);
+
+  return constrain(hasil, KA_KERING, KA_BASAH);
+}
+
+// =====================================
+// 8. KLASIFIKASI DAN PENENTUAN MUTU
+// =====================================
+
+String klasifikasiJagung(int adc) {
+
+  if (adc <= 60) {
+
+    mutuJagung = "-";
+    saranTindakan = "Masukkan jagung";
+
+    return "TANPA JAGUNG";
+  }
+
+  else if (adc <= 202) {
+
+    mutuJagung = "MUTU 1";
+    saranTindakan = "Jaga kondisi kering";
+
+    return "CENDERUNG KERING";
+  }
+
+  else if (adc <= 294) {
+
+    mutuJagung = "BELUM DITENTUKAN";
+    saranTindakan = "Uji ulang kondisi";
+
+    return "BELUM PASTI";
+  }
+
+  else if (adc <= 387) {
+
+    mutuJagung = "MUTU 2";
+    saranTindakan = "Periksa dan keringkan";
+
+    return "CENDERUNG BASAH";
+  }
+
+  else {
+
+    mutuJagung = "-";
+    saranTindakan = "Cek sensor kembali";
+
+    return "DI LUAR UJI";
+  }
+}
+
+// =====================================
+// 9. PENGATURAN LED
+// =====================================
+
+void aturLED(String status) {
+
+  digitalWrite(PIN_LED_HIJAU, LOW);
+  digitalWrite(PIN_LED_BIRU, LOW);
+  digitalWrite(PIN_LED_MERAH, LOW);
+
+  if (status == "CENDERUNG KERING") {
+
+    digitalWrite(PIN_LED_HIJAU, HIGH);
+
+  }
+
+  else if (status == "BELUM PASTI") {
+
+    digitalWrite(PIN_LED_BIRU, HIGH);
+
+  }
+
+  else if (status == "CENDERUNG BASAH") {
+
+    digitalWrite(PIN_LED_MERAH, HIGH);
+
+  }
+}
+
+// =====================================
+// 10. FUNGSI MENAMPILKAN LCD
+// =====================================
+
+void tampilBaris(int baris, String teks) {
+
+  lcd.setCursor(0, baris);
+  lcd.print("                ");
+
+  lcd.setCursor(0, baris);
+  lcd.print(teks.substring(0, 16));
+}
+
+// =====================================
+// 11. MEMBACA SEMUA SENSOR
+// =====================================
+
+void bacaSemuaSensor() {
+
+  // Membaca sensor kadar air
+  nilaiADC = bacaSensor();
+
+  // Klasifikasi jagung
+  statusJagung = klasifikasiJagung(nilaiADC);
+
+  // Konversi kadar air
+  kadarAir = konversiKadarAir(nilaiADC);
+
+  // Membaca sensor DHT22
+  suhu = dht.readTemperature();
+  kelembapan = dht.readHumidity();
+
+  // Mengatur LED
+  aturLED(statusJagung);
+
+  // Menampilkan data di Serial Monitor
+  Serial.println("============================");
+  Serial.println("      SISTEM CORNCARE");
+  Serial.println("============================");
+
+  Serial.print("Nilai ADC: ");
+  Serial.println(nilaiADC);
+
+  Serial.print("Kadar Air: ");
+
+  if (!isnan(kadarAir)) {
+    Serial.print(kadarAir, 1);
+    Serial.println(" %");
+  } else {
+    Serial.println("Tidak tersedia");
+  }
+
+  Serial.print("Klasifikasi: ");
+  Serial.println(statusJagung);
+
+  Serial.print("Mutu: ");
+  Serial.println(mutuJagung);
+
+  Serial.print("Saran: ");
+  Serial.println(saranTindakan);
+
+  if (!isnan(suhu) && !isnan(kelembapan)) {
+
+    Serial.print("Suhu: ");
+    Serial.print(suhu, 1);
+    Serial.println(" C");
+
+    Serial.print("Kelembapan: ");
+    Serial.print(kelembapan, 1);
+    Serial.println(" %");
+
+  } else {
+
+    Serial.println("DHT22 gagal membaca");
+
+  }
+
+  // =================================
+  // 12. MENGIRIM DATA KE BLYNK
+  // =================================
+
+  if (Blynk.connected()) {
+
+    if (!isnan(kadarAir)) {
+      Blynk.virtualWrite(V0, kadarAir);
+    }
+
+    if (!isnan(suhu)) {
+      Blynk.virtualWrite(V1, suhu);
+    }
+
+    if (!isnan(kelembapan)) {
+      Blynk.virtualWrite(V2, kelembapan);
+    }
+
+    Blynk.virtualWrite(V3, statusJagung);
+
+  }
+}
+
+// =====================================
+// 13. TAMPILAN LCD BERGANTIAN
+// =====================================
+
+void tampilLCD() {
+
+  // HALAMAN 1: KADAR AIR
+
+  if (halamanLCD == 0) {
+
+    tampilBaris(0, "KADAR AIR:");
+
+    if (!isnan(kadarAir)) {
+
+      tampilBaris(1, String(kadarAir, 1) + " %");
+
+    } else {
+
+      tampilBaris(1, "Tidak tersedia");
+
+    }
+
+  }
+
+  // HALAMAN 2: KLASIFIKASI
+
+  else if (halamanLCD == 1) {
+
+    tampilBaris(0, "KLASIFIKASI:");
+    tampilBaris(1, statusJagung);
+
+  }
+
+  // HALAMAN 3: SARAN TINDAKAN
+
+  else if (halamanLCD == 2) {
+
+    tampilBaris(0, "SARAN TINDAKAN:");
+
+    if (statusJagung == "CENDERUNG KERING") {
+
+      tampilBaris(1, "Jaga kondisi");
+
+    }
+
+    else if (statusJagung == "BELUM PASTI") {
+
+      tampilBaris(1, "Uji ulang");
+
+    }
+
+    else if (statusJagung == "CENDERUNG BASAH") {
+
+      tampilBaris(1, "Periksa,keringkan");
+
+    }
+
+    else if (statusJagung == "TANPA JAGUNG") {
+
+      tampilBaris(1, "Masukkan jagung");
+
+    }
+
+    else {
+
+      tampilBaris(1, "Cek sensor");
+
+    }
+
+  }
+
+  // HALAMAN 4: SUHU DAN KELEMBAPAN
+
+  else if (halamanLCD == 3) {
+
+    if (!isnan(suhu) && !isnan(kelembapan)) {
+
+      tampilBaris(0, "Suhu: " + String(suhu, 1) + " C");
+
+      tampilBaris(1, "RH: " + String(kelembapan, 1) + "%");
+
+    }
+
+    else {
+
+      tampilBaris(0, "Sensor DHT22");
+      tampilBaris(1, "Tidak terbaca");
+
+    }
+
+  }
+
+  // PERGANTIAN HALAMAN
+
+  halamanLCD++;
+
+  if (halamanLCD > 3) {
+
+    halamanLCD = 0;
+
+  }
+
+}
+
+// =====================================
+// 14. SETUP
+// =====================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  // Resolusi ADC ESP32
+  analogReadResolution(12);
+
+  // Konfigurasi LED
+  pinMode(PIN_LED_HIJAU, OUTPUT);
+  pinMode(PIN_LED_BIRU, OUTPUT);
+  pinMode(PIN_LED_MERAH, OUTPUT);
+
+  // Inisialisasi I2C
+  Wire.begin(PIN_SDA, PIN_SCL);
+
+  // Inisialisasi LCD
+  lcd.init();
+  lcd.backlight();
+
+  // Inisialisasi DHT22
+  dht.begin();
+
+  // Tampilan awal LCD
+  tampilBaris(0, "CORNCARE");
+  tampilBaris(1, "Memulai sistem");
+
+  Serial.println("================================");
+  Serial.println("       SISTEM CORNCARE");
+  Serial.println("================================");
+
+  // Menghubungkan ESP32 ke Blynk
+  Serial.println("Menghubungkan ke Blynk...");
+
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+
+  Serial.println("Blynk berhasil terhubung!");
+
+  // Pembacaan sensor setiap 2,5 detik
+  timer.setInterval(2500L, bacaSemuaSensor);
+
+  // Pergantian LCD setiap 2,5 detik
+  timer.setInterval(2500L, tampilLCD);
+
+  // Pembacaan awal sensor
+  bacaSemuaSensor();
+
+}
+
+// =====================================
+// 15. LOOP UTAMA
+// =====================================
+
+void loop() {
+
+  Blynk.run();
+
+  timer.run();
+
+}
